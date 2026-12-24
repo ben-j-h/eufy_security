@@ -38,6 +38,10 @@ class WebSocketClient:
 
     async def connect(self):
         """Set up web socket connection"""
+        # One client = one socket. A setup that fails after connecting (add-on up, eufy driver not yet:
+        # ConfigEntryNotReady) is retried on this same client; without this the first socket stayed open and
+        # every event arrived twice (2026-12-22: each SmartDrop open fired twice, two rows and two pushes).
+        await self.disconnect()
         try:
             self.socket = await self.session.ws_connect(f"ws://{self.host}:{self.port}", heartbeat=60, compress=9)
         except Exception as exc:
@@ -48,12 +52,12 @@ class WebSocketClient:
 
     async def disconnect(self):
         """Close web socket connection"""
-        if self.task is not None:
-            self.task.cancel()
-            self.task = None
-        if self.socket is not None:
-            await self.socket.close()
-            self.socket = None
+        task, self.task = self.task, None
+        socket, self.socket = self.socket, None
+        if task is not None:
+            task.cancel()
+        if socket is not None:
+            await socket.close()
 
     async def _on_open(self) -> None:
         if self.open_callback is not None:
@@ -90,6 +94,8 @@ class WebSocketClient:
             await self.error_callback(error)
 
     def _on_close(self, future="") -> None:
+        if future is not self.task:
+            return  # replaced by a newer connection, or closed on purpose: not a lost connection
         self.socket = None
         _LOGGER.debug(f"websocket client _on_close {self.socket is not None}")
         if self.close_callback is not None:
